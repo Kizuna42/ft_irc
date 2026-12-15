@@ -40,6 +40,7 @@ void CommandHandler::handleKick(Client *client, const Message &msg)
 		_server->sendToClient(client, createReply(ERR::NOSUCHCHANNEL, client->getNickname(), channelName + " :No such channel"));
 		return;
 	}
+	channelName = channel->getName();
 
 	// Check if client is in channel
 	if (!channel->isMember(client))
@@ -95,6 +96,7 @@ void CommandHandler::handleInvite(Client *client, const Message &msg)
 		_server->sendToClient(client, createReply(ERR::NOSUCHCHANNEL, client->getNickname(), channelName + " :No such channel"));
 		return;
 	}
+	channelName = channel->getName();
 
 	// Check if client is in channel
 	if (!channel->isMember(client))
@@ -156,6 +158,7 @@ void CommandHandler::handleTopic(Client *client, const Message &msg)
 		_server->sendToClient(client, createReply(ERR::NOSUCHCHANNEL, client->getNickname(), channelName + " :No such channel"));
 		return;
 	}
+	channelName = channel->getName();
 
 	// Check if client is in channel
 	if (!channel->isMember(client))
@@ -213,6 +216,7 @@ void CommandHandler::handleMode(Client *client, const Message &msg)
 		_server->sendToClient(client, createReply(ERR::NOSUCHCHANNEL, client->getNickname(), channelName + " :No such channel"));
 		return;
 	}
+	channelName = channel->getName();
 
 	// Check if client is in channel
 	if (!channel->isMember(client))

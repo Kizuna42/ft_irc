@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-and-test:
     name: Build and test (${{ matrix.compiler }})
@@ -18,56 +22,29 @@ jobs:
       matrix:
         compiler: [g++, clang++]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Build
         run: make CXX=${{ matrix.compiler }}
 
-      - name: Run integration tests
-        env:
-          IRC_PORT: "6667"
-          IRC_PASSWORD: password123
-        run: |
-          ./ircserv "$IRC_PORT" "$IRC_PASSWORD" > server.log 2>&1 &
-          SERVER_PID=$!
-          sleep 1
-          status=0
-          timeout 300 python3 tests/reproduce_evaluation.py || status=$?
-          kill -INT "$SERVER_PID" || status=1
-          wait "$SERVER_PID" || status=1
-          echo "--- server log ---"
-          cat server.log
-          exit $status
+      - name: Run local conversations and evaluation
+        run: make test-full CXX=${{ matrix.compiler }}
 
   sanitizers:
     name: AddressSanitizer / UBSan
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
-      - name: Build with sanitizers
-        run: >
-          make CXXFLAGS="-Wall -Wextra -Werror -std=c++98 -I./includes -g
-          -fsanitize=address,undefined -fno-omit-frame-pointer -D_GLIBCXX_SANITIZE_VECTOR"
-
-      - name: Run integration tests under sanitizers
+      - name: Build and run both suites under sanitizers
         env:
-          IRC_PORT: "6667"
-          IRC_PASSWORD: password123
           ASAN_OPTIONS: halt_on_error=1
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-        run: |
-          ./ircserv "$IRC_PORT" "$IRC_PASSWORD" > server.log 2>&1 &
-          SERVER_PID=$!
-          sleep 1
-          status=0
-          timeout 300 python3 tests/reproduce_evaluation.py || status=$?
-          kill -INT "$SERVER_PID" || status=1
-          wait "$SERVER_PID" || status=1
-          echo "--- server log ---"
-          cat server.log
-          if grep -qE "ERROR: (AddressSanitizer|LeakSanitizer)|runtime error:" server.log; then
-            status=1
-          fi
-          exit $status
+        run: >
+          make all test-full CXXFLAGS="-Wall -Wextra -Werror -std=c++98 -I./includes -g
+          -fsanitize=address,undefined -fno-omit-frame-pointer -D_GLIBCXX_SANITIZE_VECTOR"

@@ -1,0 +1,115 @@
+"""Run a conversation on the loopback-only build from the repository root."""
+import os
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from contextlib import contextmanager
+
+
+@contextmanager
+def local_server():
+    host = "127.0.0.1"
+    with socket.socket() as probe:
+        probe.bind((host, 0))
+        port = str(probe.getsockname()[1])
+    os.environ.update(IRC_HOST=host, IRC_PORT=port, IRC_PASSWORD="local-test")
+    with tempfile.TemporaryFile() as log, subprocess.Popen(
+            ["./objs/ircserv-local.out", port, "local-test"], stdout=log) as server:
+        try:
+            # A pipe can block both on a partial line and on a full log buffer.
+            ready = ("IRC Server started on port " + port + "\n").encode()
+            deadline = time.monotonic() + 5
+            while os.pread(log.fileno(), len(ready), 0) != ready:
+                if server.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError("Local IRC server did not become ready")
+                time.sleep(0.02)
+            yield
+        finally:
+            server.send_signal(signal.SIGINT)
+            try:
+                server.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                server.kill()
+                raise
+            if server.returncode:
+                raise RuntimeError("Server exited with status %d" % server.returncode)
+
+
+class Conversation(unittest.TestCase):
+    def connect(self, nick):
+        client = irc.IRCClient(nick)
+        self.addCleanup(client.close)
+        self.assertTrue(client.connect() and client.register())
+        return client
+
+    def expect(self, client, text):
+        self.assertIsNotNone(irc.wait_for(client, text, timeout=2), text)
+
+    def test_channel_case(self):
+        alice = self.connect("alice")
+        bob = self.connect("bob")
+        alice.send("JOIN #Study")
+        self.expect(alice, " 366 ")
+        bob.send("JOIN #study")
+        self.expect(bob, " 366 ")
+        bob.send("PRIVMSG #STUDY :ready to learn")
+        self.expect(alice, " PRIVMSG #Study :ready to learn")
+        bob.send("NOTICE #Study :back soon")
+        self.expect(alice, " NOTICE #Study :back soon")
+
+    def test_operator_spelling(self):
+        host = self.connect("lecturer")
+        guest = self.connect("learner")
+        host.send("JOIN #Seminar")
+        self.expect(host, " 366 lecturer #Seminar ")
+        host.send("TOPIC #SEMINAR :week one")
+        self.expect(host, " TOPIC #Seminar :week one")
+        host.send("MODE #seminar +i")
+        self.expect(host, " MODE #Seminar +i")
+        host.send("INVITE learner #sEmInAr")
+        self.expect(guest, " INVITE learner #Seminar")
+        guest.send("JOIN #seminar")
+        self.expect(guest, " 366 learner #Seminar ")
+        host.send("KICK #SEMINAR learner :done")
+        self.expect(guest, " KICK #Seminar learner :done")
+
+    def test_leave_multiple_rooms(self):
+        user = self.connect("student")
+        user.send("JOIN #red,#blue")
+        self.expect(user, " 366 student #blue ")
+        user.send("PART #RED,#missing,#blue :class finished")
+        self.expect(user, " PART #red :class finished")
+        self.expect(user, " 403 student #missing ")
+        self.expect(user, " PART #blue :class finished")
+        user.send("JOIN #RED")
+        self.expect(user, " 353 student = #RED :@student")
+
+    def test_disconnect_clears_pending_invitation(self):
+        host = self.connect("host")
+        guest = self.connect("guest")
+        host.send("JOIN #hall,#class")
+        self.expect(host, " 366 host #class ")
+        guest.send("JOIN #hall")
+        self.expect(guest, " 366 ")
+        host.send("MODE #class +i")
+        host.send("INVITE guest #class")
+        self.expect(guest, " INVITE guest #class")
+        guest.close()
+        self.expect(host, " QUIT :Test ended")
+        guest = self.connect("guest")
+        guest.send("JOIN #class")
+        self.expect(guest, " 473 guest #class ")
+
+
+if __name__ == "__main__":
+    with local_server():
+        if sys.argv[1:] == ["--evaluation"]:
+            subprocess.run([sys.executable, "-B", "tests/reproduce_evaluation.py"],
+                           check=True, timeout=300)
+        else:
+            import reproduce_evaluation as irc
+            unittest.main(verbosity=2)

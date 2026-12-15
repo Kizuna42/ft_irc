@@ -39,8 +39,23 @@ fclean: clean
 	@rm -f $(NAME)
 	@echo "✓ $(NAME) removed"
 
-re: fclean all
+re: fclean
+	$(MAKE) all
 
-.PHONY: all clean fclean re
+# Keep the test listener and its object separate from the normal server.
+$(OBJS_DIR)/Server.local.o: $(SRCS_DIR)/Server.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) $(DEPFLAGS) -DIRC_LOOPBACK_ONLY -c $< -o $@
 
--include $(DEPS)
+$(OBJS_DIR)/ircserv-local.out: $(filter-out $(OBJS_DIR)/Server.o,$(OBJS)) $(OBJS_DIR)/Server.local.o
+	$(CXX) $(CXXFLAGS) $^ -o $@
+
+test: $(OBJS_DIR)/ircserv-local.out
+	python3 -B tests/conversation.py
+
+test-full: test
+	python3 -B tests/conversation.py --evaluation
+
+.PHONY: all clean fclean re test test-full
+
+-include $(DEPS) $(OBJS_DIR)/Server.local.d
