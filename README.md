@@ -2,6 +2,28 @@
 
 An IRC server implemented in C++98, built on a single `poll()` event loop with non-blocking sockets.
 
+## Try a local conversation
+
+Run `make test` with a C++98 compiler and Python 3. It builds a separate
+listener bound to `127.0.0.1`, picks a port, runs four conversations and
+stops the listener. The standard `./ircserv` listens on all IPv4 interfaces.
+
+To try it by hand, run `./objs/ircserv-local.out 6667 local-dev-password`
+after `make test`. Open two connections using `nc 127.0.0.1 6667` in
+separate terminals. Enter each row in order.
+
+| First terminal | Second terminal |
+| --- | --- |
+| `PASS local-dev-password` | `PASS local-dev-password` |
+| `NICK alice` | `NICK bob` |
+| `USER alice 0 * :Alice` | `USER bob 0 * :Bob` |
+| `JOIN #Study,#lobby` | `JOIN #study,#lobby` |
+| `PRIVMSG #STUDY :hello Bob` | Look for Alice’s message in `#Study`. |
+| Look for two PART messages. | `PART #study,#lobby :see you soon` |
+| `QUIT` | `QUIT` |
+
+Press Ctrl+C in the server terminal when done.
+
 ## Overview
 
 This project implements an IRC server that speaks a subset of the IRC protocol (as defined by RFC 1459/2812). It accepts multiple concurrent client connections and multiplexes them over a single `poll()` call, without threads or blocking I/O. Clients authenticate with `PASS`/`NICK`/`USER`, join channels, exchange messages, and channel operators can manage membership and channel modes.
@@ -17,7 +39,7 @@ This project implements an IRC server that speaks a subset of the IRC protocol (
 ### Channel Management
 
 - `JOIN` - join a channel
-- `PART` - leave a channel
+- `PART` - leave one or more comma-separated channels
 
 ### Messaging
 
@@ -106,10 +128,11 @@ Example:
 `tests/reproduce_evaluation.py` drives a running server over TCP (authentication, channels, messaging, partial commands, operator commands, floods and a slow reader). It exits with a non-zero status when any check fails. Host, port and password can be set with `IRC_HOST`, `IRC_PORT` and `IRC_PASSWORD`.
 
 ```bash
-make
-./ircserv 6667 password123 &
-python3 tests/reproduce_evaluation.py
+make test-full
 ```
+
+This target runs the four conversations first, then starts a fresh loopback
+listener for the evaluation suite. Both are stopped automatically.
 
 GitHub Actions (`.github/workflows/ci.yml`) builds the server with `g++` and `clang++` and runs these tests, plus a run under AddressSanitizer/UndefinedBehaviorSanitizer.
 

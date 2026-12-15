@@ -176,6 +176,7 @@ void Server::removeClient(int fd, const std::string& reason) {
 	// Remove from all channels
 	for (std::map<std::string, Channel*>::iterator it = _channels.begin(); it != _channels.end(); ) {
 		Channel* channel = it->second;
+		channel->removeInvite(client->getNickname());
 		if (channel->isMember(client)) {
 			channel->removeMember(client);
 		}
@@ -225,7 +226,7 @@ void Server::sendToClient(Client* client, const std::string& message) {
 
 // Channel management
 Channel* Server::getChannel(const std::string& name) {
-	std::map<std::string, Channel*>::iterator it = _channels.find(name);
+	std::map<std::string, Channel*>::iterator it = _channels.find(ircToLower(name));
 	if (it != _channels.end())
 		return it->second;
 	return NULL;
@@ -235,13 +236,13 @@ Channel* Server::createChannel(const std::string& name) {
 	Channel* channel = getChannel(name);
 	if (!channel) {
 		channel = new Channel(name, this);
-		_channels[name] = channel;
+		_channels[ircToLower(name)] = channel;
 	}
 	return channel;
 }
 
 void Server::removeChannel(const std::string& name) {
-	std::map<std::string, Channel*>::iterator it = _channels.find(name);
+	std::map<std::string, Channel*>::iterator it = _channels.find(ircToLower(name));
 	if (it != _channels.end()) {
 		delete it->second;
 		_channels.erase(it);
@@ -293,7 +294,11 @@ void Server::setupSocket() {
 	struct sockaddr_in addr;
 	std::memset(&addr, 0, sizeof(addr));
 	addr.sin_family = AF_INET;
+#ifdef IRC_LOOPBACK_ONLY
+	addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+#else
 	addr.sin_addr.s_addr = INADDR_ANY;
+#endif
 	addr.sin_port = htons(_port);
 
 	if (bind(_serverFd, (struct sockaddr*)&addr, sizeof(addr)) < 0) {

@@ -19,7 +19,7 @@ void CommandHandler::handlePrivmsg(Client* client, const Message& msg) {
 
 	std::string target = params[0];
 	std::string text = params[1];
-	std::string privmsgMsg = ":" + client->getPrefix() + " PRIVMSG " + target + " :" + text + "\r\n";
+	const std::string prefix = ":" + client->getPrefix() + " PRIVMSG ";
 
 	// Check if target is a channel
 	if (target[0] == '#' || target[0] == '&') {
@@ -35,7 +35,7 @@ void CommandHandler::handlePrivmsg(Client* client, const Message& msg) {
 		}
 
 		// Broadcast to all members except sender
-		channel->broadcast(privmsgMsg, client);
+		channel->broadcast(prefix + channel->getName() + " :" + text + "\r\n", client);
 	}
 	// Target is a user
 	else {
@@ -45,7 +45,7 @@ void CommandHandler::handlePrivmsg(Client* client, const Message& msg) {
 			return;
 		}
 
-		_server->sendToClient(targetClient, privmsgMsg);
+		_server->sendToClient(targetClient, prefix + target + " :" + text + "\r\n");
 	}
 }
 
@@ -57,7 +57,7 @@ void CommandHandler::handleNotice(Client* client, const Message& msg) {
 
 	std::string target = params[0];
 	std::string text = params[1];
-	std::string noticeMsg = ":" + client->getPrefix() + " NOTICE " + target + " :" + text + "\r\n";
+	const std::string prefix = ":" + client->getPrefix() + " NOTICE ";
 
 	// Check if target is a channel
 	if (target[0] == '#' || target[0] == '&') {
@@ -66,7 +66,7 @@ void CommandHandler::handleNotice(Client* client, const Message& msg) {
 			return;
 
 		// Broadcast to all members except sender
-		channel->broadcast(noticeMsg, client);
+		channel->broadcast(prefix + channel->getName() + " :" + text + "\r\n", client);
 	}
 	// Target is a user
 	else {
@@ -74,7 +74,6 @@ void CommandHandler::handleNotice(Client* client, const Message& msg) {
 		if (!targetClient)
 			return;
 
-		_server->sendToClient(targetClient, noticeMsg);
+		_server->sendToClient(targetClient, prefix + target + " :" + text + "\r\n");
 	}
 }
-

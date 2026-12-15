@@ -41,20 +41,20 @@ void CommandHandler::handleJoin(Client* client, const Message& msg) {
 		joinChannel(client, channels[i], i < keys.size() ? keys[i] : "");
 }
 
-void CommandHandler::joinChannel(Client* client, const std::string& channelName, const std::string& key) {
+void CommandHandler::joinChannel(Client* client, const std::string& name, const std::string& key) {
 	// Validate channel name
-	if (!isValidChannelName(channelName)) {
-		_server->sendToClient(client, createReply(ERR::NOSUCHCHANNEL, client->getNickname(), channelName + " :No such channel"));
+	if (!isValidChannelName(name)) {
+		_server->sendToClient(client, createReply(ERR::NOSUCHCHANNEL, client->getNickname(), name + " :No such channel"));
 		return;
 	}
 
 	// Get or create channel
-	Channel* channel = _server->getChannel(channelName);
+	Channel* channel = _server->getChannel(name);
 	bool isNewChannel = (channel == NULL);
 
 	if (isNewChannel) {
 		try {
-			channel = _server->createChannel(channelName);
+			channel = _server->createChannel(name);
 		} catch (const std::exception& e) {
 			std::cerr << "Error: Failed to create channel (memory allocation failed): " << e.what() << std::endl;
 			return;
@@ -64,6 +64,7 @@ void CommandHandler::joinChannel(Client* client, const std::string& channelName,
 	if (!channel)
 		return;
 
+	const std::string& channelName = channel->getName();
 	// Check if already in channel
 	if (channel->isMember(client))
 		return;
@@ -117,21 +118,25 @@ void CommandHandler::joinChannel(Client* client, const std::string& channelName,
 void CommandHandler::handlePart(Client* client, const Message& msg) {
 	// Check parameters
 	const std::vector<std::string>& params = msg.getParams();
-	if (params.empty()) {
+	if (params.empty() || params[0].empty()) {
 		_server->sendToClient(client, createReply(ERR::NEEDMOREPARAMS, client->getNickname(), "PART :Not enough parameters"));
 		return;
 	}
 
-	std::string channelName = params[0];
-	std::string reason = (params.size() < 2 || params[1].empty()) ? client->getNickname() : params[1];
+	const std::string& reason = (params.size() < 2 || params[1].empty()) ? client->getNickname() : params[1];
+	const std::vector<std::string> channels = splitComma(params[0]);
+	for (size_t i = 0; i < channels.size(); ++i)
+		partChannel(client, channels[i], reason);
+}
 
-	// Get channel
-	Channel* channel = _server->getChannel(channelName);
+void CommandHandler::partChannel(Client* client, const std::string& name, const std::string& reason) {
+	Channel* channel = _server->getChannel(name);
 	if (!channel) {
-		_server->sendToClient(client, createReply(ERR::NOSUCHCHANNEL, client->getNickname(), channelName + " :No such channel"));
+		_server->sendToClient(client, createReply(ERR::NOSUCHCHANNEL, client->getNickname(), name + " :No such channel"));
 		return;
 	}
 
+	const std::string& channelName = channel->getName();
 	// Check if in channel
 	if (!channel->isMember(client)) {
 		_server->sendToClient(client, createReply(ERR::NOTONCHANNEL, client->getNickname(), channelName + " :You're not on that channel"));
@@ -147,6 +152,5 @@ void CommandHandler::handlePart(Client* client, const Message& msg) {
 
 	// Delete channel if empty
 	if (channel->getMemberCount() == 0)
-		_server->removeChannel(channelName);
+		_server->removeChannel(name);
 }
-
