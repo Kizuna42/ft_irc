@@ -185,6 +185,55 @@ class Conversation(unittest.TestCase):
         self.expect(host, " JOIN #bye")
         self.assertIn(" QUIT :done", irc.wait_for(host, ":guest!") or "")
 
+    def stalled_client(self, nick, watcher, pings):
+        """Send PINGs without reading any reply, one at a time. Return the
+        client and how many PINGs the server handled before dropping it."""
+        client = irc.IRCClient(nick)
+        self.addCleanup(client.close)
+        self.assertTrue(client.connect(rcvbuf=4096) and client.register())
+        for done in range(pings):
+            try:
+                client.sock.sendall(b"PING :" + b"p" * 1000 + b"\r\nPRIVMSG "
+                                    + watcher.nickname.encode() + b" :step\r\n")
+            except OSError:
+                return client, done
+            if irc.wait_for(watcher, " :step", timeout=2) is None:
+                return client, done
+        return client, pings
+
+    def test_quit_completes_when_client_is_not_reading(self):
+        watcher = self.connect("watcher")
+        # Find how many unread replies this system takes before the server
+        # drops the client, then stop a little short of that: the socket is
+        # full, but the backlog is still under the limit.
+        probe, limit = self.stalled_client("probe", watcher, 20000)
+        self.assertLess(limit, 20000, "the server never dropped the client")
+        probe.close()
+        watcher.send("JOIN #stall")
+        self.expect(watcher, " 366 ")
+        for margin in (8, 4, 12):
+            pings = limit - margin
+            client, done = self.stalled_client("stalled", watcher, pings)
+            if done < pings:
+                client.close()
+                continue
+            client.send("JOIN #stall\r\nQUIT :bye")
+            self.expect(watcher, ":stalled!user@127.0.0.1 JOIN #stall")
+            self.expect(watcher, ":stalled!user@127.0.0.1 QUIT :bye")
+            self.connect("stalled").close()  # The nickname is free again.
+            received = b""
+            client.sock.settimeout(2)
+            while True:
+                data = client.sock.recv(65536)
+                if not data:
+                    break
+                received += data
+            client.sock.close()
+            client.connected = False
+            if received.count(b" PONG ") < pings:
+                return  # Some replies never fitted: the socket was full.
+        self.fail("could not fill the client's socket below the limit")
+
     def test_user_limit_is_announced_as_stored(self):
         host = self.connect("host")
         host.send("JOIN #limit")

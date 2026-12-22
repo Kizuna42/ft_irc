@@ -27,7 +27,7 @@ private:
     // iterating over the clients would invalidate the iterator.
     std::map<int, std::string> _pendingClose;
     // Clients that sent QUIT while replies were still queued (fd -> reason).
-    // They get one send() on the next event and are then closed.
+    // After the next poll() they get one send() if writable, and are closed.
     std::map<int, std::string> _draining;
     static volatile sig_atomic_t s_shutdownRequested;
     static const size_t MAX_SEND_BUFFER_SIZE = 16384;

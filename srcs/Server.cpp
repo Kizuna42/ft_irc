@@ -50,7 +50,8 @@ void Server::start() {
 
 		for (size_t i = 0; i < _pollFds.size(); ) {
 			struct pollfd current = _pollFds[i];
-			if (current.revents == 0) {
+			// A quitting client is closed even if its socket never becomes writable.
+			if (current.revents == 0 && !isDraining(current.fd)) {
 				++i;
 				continue;
 			}
@@ -64,7 +65,8 @@ void Server::start() {
 				continue;
 			}
 
-			// The client has quit: send what is left once, then close.
+			// The client has quit: send what is left once if the socket is
+			// writable, then close either way.
 			if (isDraining(current.fd)) {
 				if (current.revents & POLLOUT)
 					handleClientSend(current.fd);
