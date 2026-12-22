@@ -47,7 +47,9 @@ class Conversation(unittest.TestCase):
         return client
 
     def expect(self, client, text):
-        self.assertIsNotNone(irc.wait_for(client, text, timeout=2), text)
+        line = irc.wait_for(client, text, timeout=2)
+        self.assertIsNotNone(line, text)
+        return line
 
     def test_channel_case(self):
         alice = self.connect("alice")
@@ -103,6 +105,152 @@ class Conversation(unittest.TestCase):
         guest = self.connect("guest")
         guest.send("JOIN #class")
         self.expect(guest, " 473 guest #class ")
+
+    def test_burst_of_replies_to_reading_client(self):
+        reader = self.connect("reader")
+        reader.send("JOIN #burst")
+        self.expect(reader, " 366 ")
+        reader.send("TOPIC #burst :" + "t" * 4000)
+        self.expect(reader, " TOPIC #burst ")
+        # One small write queues about 40 KB of replies in a single poll cycle.
+        reader.send("\r\n".join(["TOPIC #burst"] * 10))
+        for _ in range(10):
+            self.expect(reader, " 332 ")
+
+    def test_client_that_never_reads_is_disconnected(self):
+        watcher = self.connect("watcher")
+        watcher.send("JOIN #slow")
+        self.expect(watcher, " 366 ")
+        sleeper = irc.IRCClient("sleeper")
+        self.addCleanup(sleeper.close)
+        self.assertTrue(sleeper.connect(rcvbuf=4096) and sleeper.register())
+        sleeper.send("JOIN #slow")
+        self.expect(watcher, " JOIN #slow")
+        watcher.send("TOPIC #slow :" + "t" * 4000)
+        self.expect(watcher, " TOPIC #slow ")
+        # About 16 MB of replies: more than the kernel buffers can absorb.
+        try:
+            for _ in range(100):
+                sleeper.sock.sendall(b"TOPIC #slow\r\n" * 40)
+        except OSError:
+            pass  # The server may close the connection before the last write.
+        self.expect(watcher, " QUIT :Send buffer exceeded")
+
+    def test_unregistered_client_is_not_a_target(self):
+        ghost = irc.IRCClient("ghost")
+        self.addCleanup(ghost.close)
+        self.assertTrue(ghost.connect())
+        ghost.send("NICK ghost")
+        ghost.send("PING ready")
+        self.expect(ghost, " PONG ")
+        host = self.connect("host")
+        host.send("JOIN #private")
+        self.expect(host, " 366 ")
+        host.send("PRIVMSG ghost :secret")
+        self.expect(host, " 401 host ghost ")
+        host.send("INVITE ghost #private")
+        self.expect(host, " 401 host ghost ")
+        host.send("NOTICE ghost :secret")
+        host.send("PING noticed")
+        self.expect(host, " PONG ")
+        ghost.send("PING done")
+        self.assertIn(" PONG ", (ghost.receive() or [""])[0])
+
+    def test_commands_sent_before_close_are_processed(self):
+        reader = self.connect("reader")
+        sender = self.connect("sender")
+        for client in (reader, sender):
+            client.send("JOIN #last")
+            self.expect(client, " 366 ")
+        sender.send("\r\n".join("PRIVMSG #last :msg%03d" % i for i in range(100)))
+        sender.sock.close()
+        sender.connected = False
+        for i in range(100):
+            self.expect(reader, " PRIVMSG #last :msg%03d" % i)
+        self.expect(reader, " QUIT :Connection closed")
+
+    def test_quit_flushes_pending_replies(self):
+        host = self.connect("host")
+        host.send("JOIN #bye")
+        self.expect(host, " 366 ")
+        guest = irc.IRCClient("guest")
+        self.addCleanup(guest.close)
+        self.assertTrue(guest.connect())
+        guest.send("\r\n".join([
+            "PASS " + irc.PASSWORD, "NICK guest", "USER guest 0 * :Guest",
+            "JOIN #bye", "QUIT :done", "PRIVMSG #bye :after quit"]))
+        self.expect(guest, " 001 guest ")
+        self.expect(guest, " 366 guest #bye ")
+        self.assertIsNone(guest.receive(), "connection must be closed after QUIT")
+        self.expect(host, " JOIN #bye")
+        self.assertIn(" QUIT :done", irc.wait_for(host, ":guest!") or "")
+
+    def stalled_client(self, nick, watcher, pings):
+        """Send PINGs without reading any reply, one at a time. Return the
+        client and how many PINGs the server handled before dropping it."""
+        client = irc.IRCClient(nick)
+        self.addCleanup(client.close)
+        self.assertTrue(client.connect(rcvbuf=4096) and client.register())
+        for done in range(pings):
+            try:
+                client.sock.sendall(b"PING :" + b"p" * 1000 + b"\r\nPRIVMSG "
+                                    + watcher.nickname.encode() + b" :step\r\n")
+            except OSError:
+                return client, done
+            if irc.wait_for(watcher, " :step", timeout=2) is None:
+                return client, done
+        return client, pings
+
+    def test_quit_completes_when_client_is_not_reading(self):
+        watcher = self.connect("watcher")
+        # Find how many unread replies this system takes before the server
+        # drops the client, then stop a little short of that: the socket is
+        # full, but the backlog is still under the limit.
+        probe, limit = self.stalled_client("probe", watcher, 20000)
+        self.assertLess(limit, 20000, "the server never dropped the client")
+        probe.close()
+        watcher.send("JOIN #stall")
+        self.expect(watcher, " 366 ")
+        for margin in (8, 4, 12):
+            pings = limit - margin
+            client, done = self.stalled_client("stalled", watcher, pings)
+            if done < pings:
+                client.close()
+                continue
+            client.send("JOIN #stall\r\nQUIT :bye")
+            self.expect(watcher, ":stalled!user@127.0.0.1 JOIN #stall")
+            self.expect(watcher, ":stalled!user@127.0.0.1 QUIT :bye")
+            self.connect("stalled").close()  # The nickname is free again.
+            received = b""
+            client.sock.settimeout(2)
+            while True:
+                data = client.sock.recv(65536)
+                if not data:
+                    break
+                received += data
+            client.sock.close()
+            client.connected = False
+            if received.count(b" PONG ") < pings:
+                return  # Some replies never fitted: the socket was full.
+        self.fail("could not fill the client's socket below the limit")
+
+    def test_user_limit_is_announced_as_stored(self):
+        host = self.connect("host")
+        host.send("JOIN #limit")
+        self.expect(host, " 366 ")
+        for rejected in ("99999999999999999999", "5abc", "abc", "0", "-1"):
+            host.send("MODE #limit +l " + rejected)
+            self.expect(host, " 461 host MODE :Limit must be positive")
+        host.send("MODE #limit")
+        self.assertTrue(self.expect(host, " 324 ").endswith(" +t"))
+        for requested, stored in (("007", "7"), ("4294967297", "4294967297")):
+            host.send("MODE #limit +l " + requested)
+            self.assertTrue(self.expect(host, " MODE ").endswith(" +l " + stored))
+            host.send("MODE #limit")
+            self.assertTrue(self.expect(host, " 324 ").endswith("l " + stored))
+        guest = self.connect("guest")
+        guest.send("JOIN #limit")
+        self.expect(guest, " 366 ")
 
 
 if __name__ == "__main__":

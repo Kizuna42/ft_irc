@@ -1,7 +1,7 @@
 #include "Client.hpp"
 #include <sstream>
 
-Client::Client(int fd) : _fd(fd), _isAuthenticated(false),
+Client::Client(int fd) : _fd(fd), _sendBacklog(0), _isAuthenticated(false),
 						 _hasPassword(false), _hasNick(false), _hasUser(false) {
 }
 
@@ -95,6 +95,15 @@ void Client::clearRecvBuffer() {
 
 void Client::clearSendBuffer(size_t len) {
 	_sendBuffer.erase(0, len);
+	_sendBacklog -= (len < _sendBacklog) ? len : _sendBacklog;
+}
+
+void Client::markSendBacklog() {
+	_sendBacklog = _sendBuffer.size();
+}
+
+size_t Client::getSendBacklog() const {
+	return _sendBacklog;
 }
 
 bool Client::hasCompleteMessage() const {

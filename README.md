@@ -61,7 +61,7 @@ This project implements an IRC server that speaks a subset of the IRC protocol (
 ### Other
 
 - `PING`/`PONG` - connection keep-alive
-- `QUIT` - disconnect
+- `QUIT` - disconnect (replies still queued for the client are sent once if its socket is writable, then the connection closes)
 
 ## Architecture & Implementation
 
@@ -72,7 +72,7 @@ This project implements an IRC server that speaks a subset of the IRC protocol (
 - `POLLIN` on the listening fd triggers `handleNewConnection()`, which `accept()`s the connection, sets it non-blocking with `fcntl(fd, F_SETFL, O_NONBLOCK)`, wraps it in a `Client`, and registers it in `_pollFds` with `POLLIN`. Before every `poll()` call, `updatePollEvents()` adds `POLLOUT` only for clients whose send buffer is non-empty, so an idle server does not busy-loop on always-writable sockets.
 - `POLLIN` on a client fd triggers `handleClientData()`, which reads into a fixed buffer with `recv()` and appends the data to the client's receive buffer.
 - `POLLOUT` on a client fd triggers `handleClientSend()`, which flushes as much of the client's send buffer as `send()` accepts.
-- `POLLERR`/`POLLHUP`/`POLLNVAL` closes and removes the connection.
+- `POLLERR`/`POLLNVAL` closes and removes the connection. So does `POLLHUP`, unless `POLLIN` is set as well: the remaining input is read first, and the connection closes when `recv()` returns 0.
 
 All sockets are non-blocking and are only read from or written to after `poll()` reports them ready. Following the 42 evaluation rules, `errno` is never inspected after `recv()`/`send()`: a `-1` from `recv()` closes the connection, while a `-1` from `send()` keeps the data buffered and retries on the next `POLLOUT` (a broken socket is reported by `poll()` as `POLLERR`/`POLLHUP` and closed). There is no per-client thread or blocking call anywhere in the loop.
 
@@ -80,7 +80,7 @@ All sockets are non-blocking and are only read from or written to after `poll()`
 
 `Client` tracks registration progress with three flags (`_hasPassword`, `_hasNick`, `_hasUser`) plus a final `_isAuthenticated` flag. Each of `PASS`, `NICK`, and `USER` can arrive in any order; after each one, the handler checks whether all three prerequisites are met and, if so, marks the client authenticated and sends the welcome reply. Any command other than `PASS`/`NICK`/`USER`/`PING`/`QUIT` is rejected with `ERR_NOTREGISTERED` until authentication completes.
 
-Because TCP is a byte stream, a single `recv()` call may deliver a partial line or several lines at once. Incoming bytes are appended to a per-client receive buffer; `Client::hasCompleteMessage()`/`extractMessage()` scan for `\n` (stripping a preceding `\r`) and only hand a complete line to the command dispatcher, leaving any remainder buffered for the next `recv()`. An incomplete line is limited to 8 KiB; a client that exceeds it without sending a line break is disconnected. Outgoing data goes through the same pattern in reverse: `Server::sendToClient()` appends to a per-client send buffer (capped at 16 KiB — if a slow reader exceeds this limit, its connection is scheduled for closing and dropped once the current `poll()` iteration has been processed, so that a broadcast in progress never sees a member disappear underneath it) and `handleClientSend()` drains it on `POLLOUT`, so writes never block the event loop even if a client reads slowly.
+Because TCP is a byte stream, a single `recv()` call may deliver a partial line or several lines at once. Incoming bytes are appended to a per-client receive buffer; `Client::hasCompleteMessage()`/`extractMessage()` scan for `\n` (stripping a preceding `\r`) and only hand a complete line to the command dispatcher, leaving any remainder buffered for the next `recv()`. An incomplete line is limited to 8 KiB; a client that exceeds it without sending a line break is disconnected. Outgoing data goes through the same pattern in reverse: `Server::sendToClient()` appends to a per-client send buffer (if more than 16 KiB was already waiting before `poll()` and is still unsent after the iteration, the client is treated as a slow reader and disconnected; output queued during the iteration itself is not counted, because it could not have been sent yet) and `handleClientSend()` drains it on `POLLOUT`, so writes never block the event loop even if a client reads slowly.
 
 ### Message parsing and command dispatch
 

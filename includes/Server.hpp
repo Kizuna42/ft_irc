@@ -23,9 +23,12 @@ private:
     CommandHandler* _commandHandler;
     bool _running;
     // Connections scheduled to be closed once the current poll() iteration
-    // has been fully processed (fd -> reason). Closing them immediately from
-    // inside a broadcast would invalidate iterators held by the caller.
+    // has been fully processed (fd -> reason). Closing them immediately while
+    // iterating over the clients would invalidate the iterator.
     std::map<int, std::string> _pendingClose;
+    // Clients that sent QUIT while replies were still queued (fd -> reason).
+    // After the next poll() they get one send() if writable, and are closed.
+    std::map<int, std::string> _draining;
     static volatile sig_atomic_t s_shutdownRequested;
     static const size_t MAX_SEND_BUFFER_SIZE = 16384;
     static const size_t MAX_RECV_BUFFER_SIZE = 8192;
@@ -66,6 +69,8 @@ private:
     void closeConnection(int fd, const std::string& reason = "");
     void scheduleClose(int fd, const std::string& reason);
     bool isClosePending(int fd) const;
+    bool isDraining(int fd) const;
+    void scheduleSlowReaderCloses();
     void flushPendingCloses();
     void updatePollEvents();
     void setNonBlocking(int fd);

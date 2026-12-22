@@ -50,7 +50,8 @@ void Server::start() {
 
 		for (size_t i = 0; i < _pollFds.size(); ) {
 			struct pollfd current = _pollFds[i];
-			if (current.revents == 0) {
+			// A quitting client is closed even if its socket never becomes writable.
+			if (current.revents == 0 && !isDraining(current.fd)) {
 				++i;
 				continue;
 			}
@@ -64,9 +65,13 @@ void Server::start() {
 				continue;
 			}
 
-			// Already scheduled for disconnection: ignore further events.
-			if (isClosePending(current.fd)) {
-				++i;
+			// The client has quit: send what is left once if the socket is
+			// writable, then close either way.
+			if (isDraining(current.fd)) {
+				if (current.revents & POLLOUT)
+					handleClientSend(current.fd);
+				const std::string reason = _draining[current.fd];
+				closeConnection(current.fd, reason);
 				continue;
 			}
 
@@ -82,7 +87,10 @@ void Server::start() {
 					closed = true;
 			}
 
-			if (!closed && (current.revents & (POLLERR | POLLHUP | POLLNVAL))) {
+			// POLLHUP can arrive together with unread data (macOS does this on a
+			// normal close). Keep reading until recv() returns 0 in that case.
+			if (!closed && ((current.revents & (POLLERR | POLLNVAL))
+					|| ((current.revents & POLLHUP) && !(current.revents & POLLIN)))) {
 				closeConnection(current.fd, "Poll error");
 				closed = true;
 			}
@@ -91,6 +99,7 @@ void Server::start() {
 				++i;
 		}
 
+		scheduleSlowReaderCloses();
 		flushPendingCloses();
 	}
 
@@ -112,6 +121,7 @@ void Server::stop() {
 	}
 	_clients.clear();
 	_pendingClose.clear();
+	_draining.clear();
 
 	// Delete all channels
 	for (std::map<std::string, Channel*>::iterator it = _channels.begin(); it != _channels.end(); ++it) {
@@ -206,20 +216,16 @@ void Server::removeClient(int fd, const std::string& reason) {
 void Server::disconnectClient(Client* client, const std::string& reason) {
 	if (!client)
 		return;
-	closeConnection(client->getFd(), reason);
+	if (client->getSendBuffer().empty())
+		closeConnection(client->getFd(), reason);
+	else
+		_draining[client->getFd()] = reason;
 }
 
 void Server::sendToClient(Client* client, const std::string& message) {
-	if (!client || message.empty() || isClosePending(client->getFd()))
+	if (!client || message.empty() || isClosePending(client->getFd())
+			|| isDraining(client->getFd()))
 		return;
-
-	if (client->getSendBuffer().size() + message.size() > MAX_SEND_BUFFER_SIZE) {
-		std::cerr << "Warning: send buffer exceeded for fd " << client->getFd() << std::endl;
-		// Do not close here: callers may be iterating over channel members
-		// or the channel map. The connection is closed after this poll cycle.
-		scheduleClose(client->getFd(), "Send buffer exceeded");
-		return;
-	}
 
 	client->appendSendBuffer(message);
 }
@@ -386,7 +392,7 @@ void Server::handleClientData(int fd) {
 	// Process complete messages
 	while (true) {
 		Client* current = getClient(fd);
-		if (!current || isClosePending(fd) || !current->hasCompleteMessage())
+		if (!current || isDraining(fd) || !current->hasCompleteMessage())
 			break;
 
 		std::string message = current->extractMessage();
@@ -421,6 +427,7 @@ void Server::handleClientSend(int fd) {
 
 void Server::closeConnection(int fd, const std::string& reason) {
 	_pendingClose.erase(fd);
+	_draining.erase(fd);
 	close(fd);
 	removeClient(fd, reason);
 }
@@ -434,8 +441,23 @@ bool Server::isClosePending(int fd) const {
 	return _pendingClose.find(fd) != _pendingClose.end();
 }
 
+// Output queued during this poll cycle could not have been sent yet, so it says
+// nothing about the reader. Only output that was already waiting before poll()
+// and is still unsent counts towards the limit.
+void Server::scheduleSlowReaderCloses() {
+	for (std::map<int, Client*>::iterator it = _clients.begin(); it != _clients.end(); ++it) {
+		if (it->second->getSendBacklog() > MAX_SEND_BUFFER_SIZE) {
+			std::cerr << "Warning: send buffer exceeded for fd " << it->first << std::endl;
+			scheduleClose(it->first, "Send buffer exceeded");
+		}
+	}
+}
+
+bool Server::isDraining(int fd) const {
+	return _draining.find(fd) != _draining.end();
+}
+
 void Server::flushPendingCloses() {
-	// Closing a connection broadcasts QUIT, which may schedule more closes.
 	while (!_pendingClose.empty()) {
 		std::map<int, std::string>::iterator it = _pendingClose.begin();
 		int fd = it->first;
@@ -454,8 +476,13 @@ void Server::updatePollEvents() {
 			continue;
 		Client* client = getClient(_pollFds[i].fd);
 		_pollFds[i].events = POLLIN;
-		if (client && !client->getSendBuffer().empty())
+		if (!client)
+			continue;
+		client->markSendBacklog();
+		if (!client->getSendBuffer().empty())
 			_pollFds[i].events |= POLLOUT;
+		if (isDraining(_pollFds[i].fd))
+			_pollFds[i].events = POLLOUT;
 	}
 }
 

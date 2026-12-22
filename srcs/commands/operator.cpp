@@ -5,6 +5,7 @@
 #include "Message.hpp"
 #include <sstream>
 #include <cstdlib>
+#include <cerrno>
 
 namespace {
 void appendAppliedMode(std::string& appliedModes, char& currentSign, bool adding, char modeChar)
@@ -16,6 +17,14 @@ void appendAppliedMode(std::string& appliedModes, char& currentSign, bool adding
 		currentSign = signChar;
 	}
 	appliedModes += modeChar;
+}
+
+bool parseUserLimit(const std::string& str, long& limit)
+{
+	char *end = NULL;
+	errno = 0;
+	limit = std::strtol(str.c_str(), &end, 10);
+	return errno == 0 && end != str.c_str() && *end == '\0' && limit > 0;
 }
 }
 
@@ -114,7 +123,7 @@ void CommandHandler::handleInvite(Client *client, const Message &msg)
 
 	// Get target client
 	Client *targetClient = _server->getClientByNickname(targetNick);
-	if (!targetClient)
+	if (!targetClient || !targetClient->isAuthenticated())
 	{
 		_server->sendToClient(client, createReply(ERR::NOSUCHNICK, client->getNickname(), targetNick + " :No such nick/channel"));
 		return;
@@ -358,8 +367,8 @@ void CommandHandler::handleMode(Client *client, const Message &msg)
 					_server->sendToClient(client, createReply(ERR::NEEDMOREPARAMS, client->getNickname(), "MODE :Not enough parameters"));
 					return;
 				}
-				int limit = std::atoi(params[paramIndex].c_str());
-				if (limit <= 0)
+				long limit = 0;
+				if (!parseUserLimit(params[paramIndex], limit))
 				{
 					_server->sendToClient(client, createReply(ERR::NEEDMOREPARAMS, client->getNickname(), "MODE :Limit must be positive"));
 					paramIndex++;
@@ -368,7 +377,9 @@ void CommandHandler::handleMode(Client *client, const Message &msg)
 				channel->setUserLimit(limit);
 				modeChanged = true;
 				appendAppliedMode(appliedModes, currentSign, adding, mode);
-				appliedParams.push_back(params[paramIndex]);
+				std::ostringstream oss;
+				oss << limit;
+				appliedParams.push_back(oss.str());
 				paramIndex++;
 			}
 			else
