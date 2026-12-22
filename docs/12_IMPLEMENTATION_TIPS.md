@@ -157,7 +157,9 @@ if (_pollFds[i].revents & POLLIN)
     handleClientData(_pollFds[i].fd);
 if (_pollFds[i].revents & POLLOUT)
     handleClientSend(_pollFds[i].fd);
-if (_pollFds[i].revents & (POLLERR | POLLHUP | POLLNVAL))
+// POLLHUPと同時にPOLLINが立っている間は、未読データが残っているので閉じない
+if ((_pollFds[i].revents & (POLLERR | POLLNVAL))
+    || ((_pollFds[i].revents & POLLHUP) && !(_pollFds[i].revents & POLLIN)))
     closeConnection(_pollFds[i].fd);
 ```
 

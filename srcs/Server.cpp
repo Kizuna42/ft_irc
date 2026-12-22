@@ -82,7 +82,10 @@ void Server::start() {
 					closed = true;
 			}
 
-			if (!closed && (current.revents & (POLLERR | POLLHUP | POLLNVAL))) {
+			// POLLHUP can arrive together with unread data (macOS does this on a
+			// normal close). Keep reading until recv() returns 0 in that case.
+			if (!closed && ((current.revents & (POLLERR | POLLNVAL))
+					|| ((current.revents & POLLHUP) && !(current.revents & POLLIN)))) {
 				closeConnection(current.fd, "Poll error");
 				closed = true;
 			}

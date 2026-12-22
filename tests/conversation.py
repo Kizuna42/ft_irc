@@ -154,6 +154,19 @@ class Conversation(unittest.TestCase):
         ghost.send("PING done")
         self.assertIn(" PONG ", (ghost.receive() or [""])[0])
 
+    def test_commands_sent_before_close_are_processed(self):
+        reader = self.connect("reader")
+        sender = self.connect("sender")
+        for client in (reader, sender):
+            client.send("JOIN #last")
+            self.expect(client, " 366 ")
+        sender.send("\r\n".join("PRIVMSG #last :msg%03d" % i for i in range(100)))
+        sender.sock.close()
+        sender.connected = False
+        for i in range(100):
+            self.expect(reader, " PRIVMSG #last :msg%03d" % i)
+        self.expect(reader, " QUIT :Connection closed")
+
 
 if __name__ == "__main__":
     with local_server():

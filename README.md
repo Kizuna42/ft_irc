@@ -72,7 +72,7 @@ This project implements an IRC server that speaks a subset of the IRC protocol (
 - `POLLIN` on the listening fd triggers `handleNewConnection()`, which `accept()`s the connection, sets it non-blocking with `fcntl(fd, F_SETFL, O_NONBLOCK)`, wraps it in a `Client`, and registers it in `_pollFds` with `POLLIN`. Before every `poll()` call, `updatePollEvents()` adds `POLLOUT` only for clients whose send buffer is non-empty, so an idle server does not busy-loop on always-writable sockets.
 - `POLLIN` on a client fd triggers `handleClientData()`, which reads into a fixed buffer with `recv()` and appends the data to the client's receive buffer.
 - `POLLOUT` on a client fd triggers `handleClientSend()`, which flushes as much of the client's send buffer as `send()` accepts.
-- `POLLERR`/`POLLHUP`/`POLLNVAL` closes and removes the connection.
+- `POLLERR`/`POLLNVAL` closes and removes the connection. So does `POLLHUP`, unless `POLLIN` is set as well: the remaining input is read first, and the connection closes when `recv()` returns 0.
 
 All sockets are non-blocking and are only read from or written to after `poll()` reports them ready. Following the 42 evaluation rules, `errno` is never inspected after `recv()`/`send()`: a `-1` from `recv()` closes the connection, while a `-1` from `send()` keeps the data buffered and retries on the next `POLLOUT` (a broken socket is reported by `poll()` as `POLLERR`/`POLLHUP` and closed). There is no per-client thread or blocking call anywhere in the loop.
 
