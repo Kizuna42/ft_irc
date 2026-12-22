@@ -114,7 +114,7 @@ void CommandHandler::handleInvite(Client *client, const Message &msg)
 
 	// Get target client
 	Client *targetClient = _server->getClientByNickname(targetNick);
-	if (!targetClient)
+	if (!targetClient || !targetClient->isAuthenticated())
 	{
 		_server->sendToClient(client, createReply(ERR::NOSUCHNICK, client->getNickname(), targetNick + " :No such nick/channel"));
 		return;

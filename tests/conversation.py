@@ -134,6 +134,26 @@ class Conversation(unittest.TestCase):
             pass  # The server may close the connection before the last write.
         self.expect(watcher, " QUIT :Send buffer exceeded")
 
+    def test_unregistered_client_is_not_a_target(self):
+        ghost = irc.IRCClient("ghost")
+        self.addCleanup(ghost.close)
+        self.assertTrue(ghost.connect())
+        ghost.send("NICK ghost")
+        ghost.send("PING ready")
+        self.expect(ghost, " PONG ")
+        host = self.connect("host")
+        host.send("JOIN #private")
+        self.expect(host, " 366 ")
+        host.send("PRIVMSG ghost :secret")
+        self.expect(host, " 401 host ghost ")
+        host.send("INVITE ghost #private")
+        self.expect(host, " 401 host ghost ")
+        host.send("NOTICE ghost :secret")
+        host.send("PING noticed")
+        self.expect(host, " PONG ")
+        ghost.send("PING done")
+        self.assertIn(" PONG ", (ghost.receive() or [""])[0])
+
 
 if __name__ == "__main__":
     with local_server():

@@ -40,7 +40,7 @@ void CommandHandler::handlePrivmsg(Client* client, const Message& msg) {
 	// Target is a user
 	else {
 		Client* targetClient = _server->getClientByNickname(target);
-		if (!targetClient) {
+		if (!targetClient || !targetClient->isAuthenticated()) {
 			_server->sendToClient(client, createReply(ERR::NOSUCHNICK, client->getNickname(), target + " :No such nick/channel"));
 			return;
 		}
@@ -71,7 +71,7 @@ void CommandHandler::handleNotice(Client* client, const Message& msg) {
 	// Target is a user
 	else {
 		Client* targetClient = _server->getClientByNickname(target);
-		if (!targetClient)
+		if (!targetClient || !targetClient->isAuthenticated())
 			return;
 
 		_server->sendToClient(targetClient, prefix + target + " :" + text + "\r\n");
