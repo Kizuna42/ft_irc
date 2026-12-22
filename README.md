@@ -61,7 +61,7 @@ This project implements an IRC server that speaks a subset of the IRC protocol (
 ### Other
 
 - `PING`/`PONG` - connection keep-alive
-- `QUIT` - disconnect
+- `QUIT` - disconnect (replies still queued for the client are sent once before the connection closes)
 
 ## Architecture & Implementation
 

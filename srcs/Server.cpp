@@ -64,9 +64,12 @@ void Server::start() {
 				continue;
 			}
 
-			// Already scheduled for disconnection: ignore further events.
-			if (isClosePending(current.fd)) {
-				++i;
+			// The client has quit: send what is left once, then close.
+			if (isDraining(current.fd)) {
+				if (current.revents & POLLOUT)
+					handleClientSend(current.fd);
+				const std::string reason = _draining[current.fd];
+				closeConnection(current.fd, reason);
 				continue;
 			}
 
@@ -116,6 +119,7 @@ void Server::stop() {
 	}
 	_clients.clear();
 	_pendingClose.clear();
+	_draining.clear();
 
 	// Delete all channels
 	for (std::map<std::string, Channel*>::iterator it = _channels.begin(); it != _channels.end(); ++it) {
@@ -210,11 +214,15 @@ void Server::removeClient(int fd, const std::string& reason) {
 void Server::disconnectClient(Client* client, const std::string& reason) {
 	if (!client)
 		return;
-	closeConnection(client->getFd(), reason);
+	if (client->getSendBuffer().empty())
+		closeConnection(client->getFd(), reason);
+	else
+		_draining[client->getFd()] = reason;
 }
 
 void Server::sendToClient(Client* client, const std::string& message) {
-	if (!client || message.empty() || isClosePending(client->getFd()))
+	if (!client || message.empty() || isClosePending(client->getFd())
+			|| isDraining(client->getFd()))
 		return;
 
 	client->appendSendBuffer(message);
@@ -382,7 +390,7 @@ void Server::handleClientData(int fd) {
 	// Process complete messages
 	while (true) {
 		Client* current = getClient(fd);
-		if (!current || isClosePending(fd) || !current->hasCompleteMessage())
+		if (!current || isDraining(fd) || !current->hasCompleteMessage())
 			break;
 
 		std::string message = current->extractMessage();
@@ -417,6 +425,7 @@ void Server::handleClientSend(int fd) {
 
 void Server::closeConnection(int fd, const std::string& reason) {
 	_pendingClose.erase(fd);
+	_draining.erase(fd);
 	close(fd);
 	removeClient(fd, reason);
 }
@@ -440,6 +449,10 @@ void Server::scheduleSlowReaderCloses() {
 			scheduleClose(it->first, "Send buffer exceeded");
 		}
 	}
+}
+
+bool Server::isDraining(int fd) const {
+	return _draining.find(fd) != _draining.end();
 }
 
 void Server::flushPendingCloses() {
@@ -466,6 +479,8 @@ void Server::updatePollEvents() {
 		client->markSendBacklog();
 		if (!client->getSendBuffer().empty())
 			_pollFds[i].events |= POLLOUT;
+		if (isDraining(_pollFds[i].fd))
+			_pollFds[i].events = POLLOUT;
 	}
 }
 

@@ -167,6 +167,22 @@ class Conversation(unittest.TestCase):
             self.expect(reader, " PRIVMSG #last :msg%03d" % i)
         self.expect(reader, " QUIT :Connection closed")
 
+    def test_quit_flushes_pending_replies(self):
+        host = self.connect("host")
+        host.send("JOIN #bye")
+        self.expect(host, " 366 ")
+        guest = irc.IRCClient("guest")
+        self.addCleanup(guest.close)
+        self.assertTrue(guest.connect())
+        guest.send("\r\n".join([
+            "PASS " + irc.PASSWORD, "NICK guest", "USER guest 0 * :Guest",
+            "JOIN #bye", "QUIT :done", "PRIVMSG #bye :after quit"]))
+        self.expect(guest, " 001 guest ")
+        self.expect(guest, " 366 guest #bye ")
+        self.assertIsNone(guest.receive(), "connection must be closed after QUIT")
+        self.expect(host, " JOIN #bye")
+        self.assertIn(" QUIT :done", irc.wait_for(host, ":guest!") or "")
+
 
 if __name__ == "__main__":
     with local_server():
