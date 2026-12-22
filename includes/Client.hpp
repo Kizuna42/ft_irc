@@ -12,6 +12,7 @@ private:
 	std::string			_realname;
 	std::string			_recvBuffer;
 	std::string			_sendBuffer;
+	size_t				_sendBacklog;
 	bool				_isAuthenticated;
 	bool				_hasPassword;
 	bool				_hasNick;
@@ -48,6 +49,10 @@ public:
 	void				appendSendBuffer(const std::string& data);
 	void				clearRecvBuffer();
 	void				clearSendBuffer(size_t len);
+	// Backlog: bytes that were already queued before the current poll() and
+	// are still unsent. Bytes queued during the poll cycle are not counted.
+	void				markSendBacklog();
+	size_t				getSendBacklog() const;
 	bool				hasCompleteMessage() const;
 	std::string			extractMessage();
 

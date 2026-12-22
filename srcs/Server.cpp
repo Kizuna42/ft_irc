@@ -91,6 +91,7 @@ void Server::start() {
 				++i;
 		}
 
+		scheduleSlowReaderCloses();
 		flushPendingCloses();
 	}
 
@@ -212,14 +213,6 @@ void Server::disconnectClient(Client* client, const std::string& reason) {
 void Server::sendToClient(Client* client, const std::string& message) {
 	if (!client || message.empty() || isClosePending(client->getFd()))
 		return;
-
-	if (client->getSendBuffer().size() + message.size() > MAX_SEND_BUFFER_SIZE) {
-		std::cerr << "Warning: send buffer exceeded for fd " << client->getFd() << std::endl;
-		// Do not close here: callers may be iterating over channel members
-		// or the channel map. The connection is closed after this poll cycle.
-		scheduleClose(client->getFd(), "Send buffer exceeded");
-		return;
-	}
 
 	client->appendSendBuffer(message);
 }
@@ -434,8 +427,19 @@ bool Server::isClosePending(int fd) const {
 	return _pendingClose.find(fd) != _pendingClose.end();
 }
 
+// Output queued during this poll cycle could not have been sent yet, so it says
+// nothing about the reader. Only output that was already waiting before poll()
+// and is still unsent counts towards the limit.
+void Server::scheduleSlowReaderCloses() {
+	for (std::map<int, Client*>::iterator it = _clients.begin(); it != _clients.end(); ++it) {
+		if (it->second->getSendBacklog() > MAX_SEND_BUFFER_SIZE) {
+			std::cerr << "Warning: send buffer exceeded for fd " << it->first << std::endl;
+			scheduleClose(it->first, "Send buffer exceeded");
+		}
+	}
+}
+
 void Server::flushPendingCloses() {
-	// Closing a connection broadcasts QUIT, which may schedule more closes.
 	while (!_pendingClose.empty()) {
 		std::map<int, std::string>::iterator it = _pendingClose.begin();
 		int fd = it->first;
@@ -454,7 +458,10 @@ void Server::updatePollEvents() {
 			continue;
 		Client* client = getClient(_pollFds[i].fd);
 		_pollFds[i].events = POLLIN;
-		if (client && !client->getSendBuffer().empty())
+		if (!client)
+			continue;
+		client->markSendBacklog();
+		if (!client->getSendBuffer().empty())
 			_pollFds[i].events |= POLLOUT;
 	}
 }

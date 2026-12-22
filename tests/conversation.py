@@ -104,6 +104,36 @@ class Conversation(unittest.TestCase):
         guest.send("JOIN #class")
         self.expect(guest, " 473 guest #class ")
 
+    def test_burst_of_replies_to_reading_client(self):
+        reader = self.connect("reader")
+        reader.send("JOIN #burst")
+        self.expect(reader, " 366 ")
+        reader.send("TOPIC #burst :" + "t" * 4000)
+        self.expect(reader, " TOPIC #burst ")
+        # One small write queues about 40 KB of replies in a single poll cycle.
+        reader.send("\r\n".join(["TOPIC #burst"] * 10))
+        for _ in range(10):
+            self.expect(reader, " 332 ")
+
+    def test_client_that_never_reads_is_disconnected(self):
+        watcher = self.connect("watcher")
+        watcher.send("JOIN #slow")
+        self.expect(watcher, " 366 ")
+        sleeper = irc.IRCClient("sleeper")
+        self.addCleanup(sleeper.close)
+        self.assertTrue(sleeper.connect(rcvbuf=4096) and sleeper.register())
+        sleeper.send("JOIN #slow")
+        self.expect(watcher, " JOIN #slow")
+        watcher.send("TOPIC #slow :" + "t" * 4000)
+        self.expect(watcher, " TOPIC #slow ")
+        # About 16 MB of replies: more than the kernel buffers can absorb.
+        try:
+            for _ in range(100):
+                sleeper.sock.sendall(b"TOPIC #slow\r\n" * 40)
+        except OSError:
+            pass  # The server may close the connection before the last write.
+        self.expect(watcher, " QUIT :Send buffer exceeded")
+
 
 if __name__ == "__main__":
     with local_server():
