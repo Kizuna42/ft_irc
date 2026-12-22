@@ -47,7 +47,9 @@ class Conversation(unittest.TestCase):
         return client
 
     def expect(self, client, text):
-        self.assertIsNotNone(irc.wait_for(client, text, timeout=2), text)
+        line = irc.wait_for(client, text, timeout=2)
+        self.assertIsNotNone(line, text)
+        return line
 
     def test_channel_case(self):
         alice = self.connect("alice")
@@ -182,6 +184,24 @@ class Conversation(unittest.TestCase):
         self.assertIsNone(guest.receive(), "connection must be closed after QUIT")
         self.expect(host, " JOIN #bye")
         self.assertIn(" QUIT :done", irc.wait_for(host, ":guest!") or "")
+
+    def test_user_limit_is_announced_as_stored(self):
+        host = self.connect("host")
+        host.send("JOIN #limit")
+        self.expect(host, " 366 ")
+        for rejected in ("99999999999999999999", "5abc", "abc", "0", "-1"):
+            host.send("MODE #limit +l " + rejected)
+            self.expect(host, " 461 host MODE :Limit must be positive")
+        host.send("MODE #limit")
+        self.assertTrue(self.expect(host, " 324 ").endswith(" +t"))
+        for requested, stored in (("007", "7"), ("4294967297", "4294967297")):
+            host.send("MODE #limit +l " + requested)
+            self.assertTrue(self.expect(host, " MODE ").endswith(" +l " + stored))
+            host.send("MODE #limit")
+            self.assertTrue(self.expect(host, " 324 ").endswith("l " + stored))
+        guest = self.connect("guest")
+        guest.send("JOIN #limit")
+        self.expect(guest, " 366 ")
 
 
 if __name__ == "__main__":
